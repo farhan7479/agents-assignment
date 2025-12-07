@@ -1329,9 +1329,8 @@ class AgentActivity(RecognitionHooks):
             return
 
         if ev.speech_duration >= self._session.options.min_interruption_duration:
-            if self._should_defer_vad_interrupt():
-                self._pending_soft_interruption = True
-                return
+            # Don't defer - just let the normal flow happen
+            # We'll filter it out in on_final_transcript if it's a soft backchannel
             self._interrupt_by_audio_activity()
 
     def on_interim_transcript(self, ev: stt.SpeechEvent, *, speaking: bool | None) -> None:
