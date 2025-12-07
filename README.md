@@ -61,36 +61,6 @@ Documentation on the framework and how to use it can be found [here](https://doc
 - entrypoint: The starting point for an interactive session, similar to a request handler in a web server.
 - Worker: The main process that coordinates job scheduling and launches agents for user sessions.
 
-## Interruption handling updates
-
-### Feature Overview
-
-- Added a soft backchannel filter so words like "yeah", "ok", "hmm", "uh-huh" are ignored while the agent is speaking but still processed when the agent is silent. Configure with the ``interruption_ignore_list`` option on ``AgentSession`` or the ``LIVEKIT_INTERRUPTION_IGNORE`` env var (comma-separated list).
-- VAD-triggered interruptions are deferred while the agent is talking until STT text arrives; pure backchannels are dropped and their transcripts cleared so the agent never pauses or hiccups mid-utterance. Mixed phrases (e.g., "yeah wait a second") still interrupt immediately.
-- Quick demo: run any voice example, e.g. ``uv run python examples/voice_agents/basic_agent.py`` (set your STT/TTS/LLM keys). Speak over the agent with "yeah"/"ok" to see uninterrupted playback; say "stop" or "wait" to cut it off. Set ``LOG_LEVEL=DEBUG`` to see log lines like ``ignoring soft interruption while agent speaking``.
-
-### Technical Implementation
-
-The implementation prevents soft interruptions from being buffered:
-
-1. **Detection Layer** (`agent_activity.py`): The `_handle_soft_backchannel()` method detects when the agent is speaking and the user says a backchannel phrase. It calls `clear_user_turn()` on the audio recognition buffer.
-
-2. **Buffer Protection** (`audio_recognition.py`): A `_cleared_by_soft_interrupt` flag is set when `clear_user_turn()` is called. In `_on_stt_event()`, before adding any transcript (final, preflight, or interim) to the buffer, we check this flag. If set, the transcript is discarded before reaching the EOU (End-of-Turn) detection.
-
-3. **Benefits**: This approach ensures soft interruptions:
-   - Never stop agent speech (audio continues seamlessly)
-   - Never reach the LLM (no token cost increase)
-   - Never pollute conversation context (no chat history contamination)
-   - Are still processed normally when agent is silent
-
-### Testing
-
-Comprehensive test suite covering all scenarios:
-- 15 unit tests for core logic (see `test_interruption_manual.py`)
-- 6 simulation tests for behavior validation (see `demo_simulation.py`)
-- 3 pytest integration tests (see `tests/test_soft_interruptions.py`)
-- Voice testing with real agent confirms smooth continuation and constant token counts
-
 ## Usage
 
 ### Simple voice agent
