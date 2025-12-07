@@ -1268,8 +1268,25 @@ class AgentActivity(RecognitionHooks):
 
         self._pending_soft_interruption = False
 
+        # Clear the entire user turn from the audio recognition buffer
+        # This prevents the transcript from being committed to the conversation
         if self._audio_recognition:
             self._audio_recognition.clear_user_turn()
+
+        # Cancel any false interruption timer since this isn't a real interruption
+        if self._false_interruption_timer:
+            self._false_interruption_timer.cancel()
+            self._false_interruption_timer = None
+
+        # Resume paused speech if it was paused
+        if (
+            self._paused_speech
+            and self._session.output.audio
+            and self._session.output.audio.can_pause
+        ):
+            self._session.output.audio.resume()
+            self._session._update_agent_state("speaking")
+            self._paused_speech = None
 
         logger.debug(
             "ignoring soft interruption while agent speaking",
@@ -1322,6 +1339,10 @@ class AgentActivity(RecognitionHooks):
             # skip stt transcription if user_transcription is enabled on the realtime model
             return
 
+        # Check for soft backchannel BEFORE firing transcription event
+        if self._handle_soft_backchannel(ev.alternatives[0].text):
+            return
+
         self._session._user_input_transcribed(
             UserInputTranscribedEvent(
                 language=ev.alternatives[0].language,
@@ -1331,26 +1352,29 @@ class AgentActivity(RecognitionHooks):
             ),
         )
 
-        if self._handle_soft_backchannel(ev.alternatives[0].text):
-            return
-
         if ev.alternatives[0].text and self._turn_detection not in (
             "manual",
             "realtime_llm",
         ):
-            self._interrupt_by_audio_activity()
+            # Don't interrupt if there's a pending soft interruption waiting for confirmation
+            if not self._pending_soft_interruption:
+                self._interrupt_by_audio_activity()
 
-            if (
-                speaking is False
-                and self._paused_speech
-                and (timeout := self._session.options.false_interruption_timeout) is not None
-            ):
-                # schedule a resume timer if interrupted after end_of_speech
-                self._start_false_interruption_timer(timeout)
+                if (
+                    speaking is False
+                    and self._paused_speech
+                    and (timeout := self._session.options.false_interruption_timeout) is not None
+                ):
+                    # schedule a resume timer if interrupted after end_of_speech
+                    self._start_false_interruption_timer(timeout)
 
     def on_final_transcript(self, ev: stt.SpeechEvent, *, speaking: bool | None = None) -> None:
         if isinstance(self.llm, llm.RealtimeModel) and self.llm.capabilities.user_transcription:
             # skip stt transcription if user_transcription is enabled on the realtime model
+            return
+
+        # Check for soft backchannel BEFORE firing transcription event
+        if self._handle_soft_backchannel(ev.alternatives[0].text):
             return
 
         self._session._user_input_transcribed(
@@ -1365,26 +1389,25 @@ class AgentActivity(RecognitionHooks):
         # we call _interrupt_by_audio_activity (idempotent) to pause the speech, if possible
         # which will also be immediately interrupted
 
-        if self._handle_soft_backchannel(ev.alternatives[0].text):
-            return
-
         if self._audio_recognition and self._turn_detection not in (
             "manual",
             "realtime_llm",
         ):
-            self._interrupt_by_audio_activity()
+            # Don't interrupt if there's a pending soft interruption that was already handled
+            if not self._pending_soft_interruption:
+                self._interrupt_by_audio_activity()
 
-            if (
-                speaking is False
-                and self._paused_speech
-                and (timeout := self._session.options.false_interruption_timeout) is not None
-            ):
-                # schedule a resume timer if interrupted after end_of_speech
-                self._start_false_interruption_timer(timeout)
+                if (
+                    speaking is False
+                    and self._paused_speech
+                    and (timeout := self._session.options.false_interruption_timeout) is not None
+                ):
+                    # schedule a resume timer if interrupted after end_of_speech
+                    self._start_false_interruption_timer(timeout)
 
-        self._interrupt_paused_speech_task = asyncio.create_task(
-            self._interrupt_paused_speech(old_task=self._interrupt_paused_speech_task)
-        )
+                self._interrupt_paused_speech_task = asyncio.create_task(
+                    self._interrupt_paused_speech(old_task=self._interrupt_paused_speech_task)
+                )
 
     def on_preemptive_generation(self, info: _PreemptiveGenerationInfo) -> None:
         if (
