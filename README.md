@@ -69,9 +69,9 @@ Documentation on the framework and how to use it can be found [here](https://doc
 - VAD-triggered interruptions are deferred while the agent is talking until STT text arrives; pure backchannels are dropped and their transcripts cleared so the agent never pauses or hiccups mid-utterance. Mixed phrases (e.g., "yeah wait a second") still interrupt immediately.
 - Quick demo: run any voice example, e.g. ``uv run python examples/voice_agents/basic_agent.py`` (set your STT/TTS/LLM keys). Speak over the agent with "yeah"/"ok" to see uninterrupted playback; say "stop" or "wait" to cut it off. Set ``LOG_LEVEL=DEBUG`` to see log lines like ``ignoring soft interruption while agent speaking``.
 
-### Technical Implementation: Gate 1 Filtering
+### Technical Implementation
 
-The implementation uses a "Gate 1" approach to prevent soft interruptions from being buffered:
+The implementation prevents soft interruptions from being buffered:
 
 1. **Detection Layer** (`agent_activity.py`): The `_handle_soft_backchannel()` method detects when the agent is speaking and the user says a backchannel phrase. It calls `clear_user_turn()` on the audio recognition buffer.
 

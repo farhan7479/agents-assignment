@@ -362,17 +362,14 @@ class AudioRecognition:
             if not transcript:
                 return
 
-            # Gate 1: Check for soft interruption BEFORE buffering
-            # Store current transcript length to detect if clear_user_turn() was called
-            transcript_before = self._audio_transcript
-            
+            # Check for soft interruption before buffering
             self._hooks.on_final_transcript(
                 ev,
                 speaking=self._speaking if self._vad else None,
             )
 
-            # If the hook cleared the transcript buffer, it was a soft interruption
-            # Return early to prevent adding this transcript to the buffer
+            # If the hook cleared the transcript buffer, skip adding to buffer
+            # This prevents soft backchannels from reaching the LLM
             if self._cleared_by_soft_interrupt:
                 self._cleared_by_soft_interrupt = False
                 logger.debug(
