@@ -104,6 +104,39 @@ class _PreemptiveGeneration:
     created_at: float
 
 
+def _normalize_words(text: str) -> list[str]:
+    words: list[str] = []
+    for tok, _, _ in split_words(text, split_character=True):
+        token = tok.lower()
+        if not token or not any(ch.isalnum() for ch in token):
+            continue
+        words.append(token)
+    return words
+
+
+def is_soft_interruption(text: str, ignore_phrases: Sequence[str]) -> bool:
+    if not text or not ignore_phrases:
+        return False
+
+    words = _normalize_words(text)
+    if not words:
+        return False
+
+    normalized_phrase = " ".join(words)
+    collapsed_phrase = "".join(words)
+    normalized_ignores = set(ignore_phrases)
+    collapsed_ignores = {phrase.replace(" ", "") for phrase in normalized_ignores}
+
+    if normalized_phrase in normalized_ignores or collapsed_phrase in collapsed_ignores:
+        return True
+
+    ignore_tokens: set[str] = set()
+    for phrase in normalized_ignores:
+        ignore_tokens.update(phrase.split())
+
+    return bool(ignore_tokens) and all(word in ignore_tokens for word in words)
+
+
 # NOTE: AgentActivity isn't exposed to the public API
 class AgentActivity(RecognitionHooks):
     def __init__(self, agent: Agent, sess: AgentSession) -> None:
@@ -125,6 +158,7 @@ class AgentActivity(RecognitionHooks):
         self._paused_speech: SpeechHandle | None = None
         self._false_interruption_timer: asyncio.TimerHandle | None = None
         self._interrupt_paused_speech_task: asyncio.Task[None] | None = None
+        self._pending_soft_interruption: bool = False
 
         # fired when a speech_task finishes or when a new speech_handle is scheduled
         # this is used to wake up the main task when the scheduling state changes
@@ -1167,6 +1201,7 @@ class AgentActivity(RecognitionHooks):
         self._schedule_speech(handle, SpeechHandle.SPEECH_PRIORITY_NORMAL)
 
     def _interrupt_by_audio_activity(self) -> None:
+        self._pending_soft_interruption = False
         opt = self._session.options
         use_pause = opt.resume_false_interruption and opt.false_interruption_timeout is not None
 
@@ -1209,9 +1244,44 @@ class AgentActivity(RecognitionHooks):
 
                 self._current_speech.interrupt()
 
+    def _is_agent_speaking(self) -> bool:
+        return self._session.agent_state == "speaking" or (
+            self._current_speech is not None and not self._current_speech.interrupted
+        )
+
+    def _should_defer_vad_interrupt(self) -> bool:
+        return (
+            self._is_agent_speaking()
+            and self._current_speech is not None
+            and bool(self._session.options.interruption_ignore_list)
+            and self._audio_recognition is not None
+            and self.stt is not None
+        )
+
+    def _handle_soft_backchannel(self, transcript: str) -> bool:
+        if (
+            not transcript
+            or not self._is_agent_speaking()
+            or not is_soft_interruption(transcript, self._session.options.interruption_ignore_list)
+        ):
+            return False
+
+        self._pending_soft_interruption = False
+
+        if self._audio_recognition:
+            self._audio_recognition.clear_user_turn()
+
+        logger.debug(
+            "ignoring soft interruption while agent speaking",
+            extra={"user_input": transcript},
+        )
+
+        return True
+
     # region recognition hooks
 
     def on_start_of_speech(self, ev: vad.VADEvent | None) -> None:
+        self._pending_soft_interruption = False
         self._session._update_user_state("speaking")
 
         if self._false_interruption_timer:
@@ -1223,6 +1293,7 @@ class AgentActivity(RecognitionHooks):
         speech_end_time = time.time()
         if ev:
             speech_end_time = speech_end_time - ev.silence_duration
+        self._pending_soft_interruption = False
         self._session._update_user_state(
             "listening",
             last_speaking_time=speech_end_time,
@@ -1241,6 +1312,9 @@ class AgentActivity(RecognitionHooks):
             return
 
         if ev.speech_duration >= self._session.options.min_interruption_duration:
+            if self._should_defer_vad_interrupt():
+                self._pending_soft_interruption = True
+                return
             self._interrupt_by_audio_activity()
 
     def on_interim_transcript(self, ev: stt.SpeechEvent, *, speaking: bool | None) -> None:
@@ -1256,6 +1330,9 @@ class AgentActivity(RecognitionHooks):
                 speaker_id=ev.alternatives[0].speaker_id,
             ),
         )
+
+        if self._handle_soft_backchannel(ev.alternatives[0].text):
+            return
 
         if ev.alternatives[0].text and self._turn_detection not in (
             "manual",
@@ -1287,6 +1364,9 @@ class AgentActivity(RecognitionHooks):
         # agent speech might not be interrupted if VAD failed and a final transcript is received
         # we call _interrupt_by_audio_activity (idempotent) to pause the speech, if possible
         # which will also be immediately interrupted
+
+        if self._handle_soft_backchannel(ev.alternatives[0].text):
+            return
 
         if self._audio_recognition and self._turn_detection not in (
             "manual",
@@ -1364,6 +1444,12 @@ class AgentActivity(RecognitionHooks):
 
             # TODO(theomonnom): should we "forward" this new turn to the next agent/activity?
             return True
+
+        # ignore turns with no transcript at all (e.g. pure backchannels that were
+        # cleared from the transcript buffer while the agent was speaking)
+        if not info.new_transcript:
+            self._cancel_preemptive_generation()
+            return False
 
         if (
             self.stt is not None

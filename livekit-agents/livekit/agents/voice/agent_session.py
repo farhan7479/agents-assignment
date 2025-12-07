@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import os
 import time
 from collections.abc import AsyncIterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -27,6 +28,7 @@ from .. import cli, inference, llm, stt, tts, utils, vad
 from ..job import JobContext, get_job_context
 from ..llm import AgentHandoff, ChatContext
 from ..log import logger
+from ..tokenize.basic import split_words
 from ..telemetry import trace_types, tracer
 from ..types import (
     DEFAULT_API_CONNECT_OPTIONS,
@@ -78,6 +80,7 @@ class AgentSessionOptions:
     discard_audio_if_uninterruptible: bool
     min_interruption_duration: float
     min_interruption_words: int
+    interruption_ignore_list: tuple[str, ...]
     min_endpointing_delay: float
     max_endpointing_delay: float
     max_tool_steps: int
@@ -147,6 +150,7 @@ class AgentSession(rtc.EventEmitter[EventTypes], Generic[Userdata_T]):
         discard_audio_if_uninterruptible: bool = True,
         min_interruption_duration: float = 0.5,
         min_interruption_words: int = 0,
+        interruption_ignore_list: NotGivenOr[Sequence[str]] = NOT_GIVEN,
         min_endpointing_delay: float = 0.5,
         max_endpointing_delay: float = 3.0,
         max_tool_steps: int = 3,
@@ -206,6 +210,12 @@ class AgentSession(rtc.EventEmitter[EventTypes], Generic[Userdata_T]):
                 register as an interruption. Default ``0.5`` s.
             min_interruption_words (int): Minimum number of words to consider
                 an interruption, only used if stt enabled. Default ``0``.
+            interruption_ignore_list (Sequence[str], optional): Soft
+                acknowledgement phrases (e.g. ``["yeah", "ok", "hmm"]``) to
+                ignore while the agent is actively speaking. Can also be set
+                with the ``LIVEKIT_INTERRUPTION_IGNORE`` env var as a
+                comma-separated list. Defaults to a built-in set of common
+                backchannels.
             min_endpointing_delay (float): Minimum time-in-seconds the agent
                 must wait after a potential end-of-utterance signal (from VAD
                 or an EOU model) before it declares the user’s turn complete.
@@ -253,6 +263,53 @@ class AgentSession(rtc.EventEmitter[EventTypes], Generic[Userdata_T]):
         super().__init__()
         self._loop = loop or asyncio.get_event_loop()
 
+        default_interruptions = (
+            "yeah",
+            "ok",
+            "okay",
+            "hmm",
+            "right",
+            "uh huh",
+            "uh-huh",
+            "uhuh",
+            "uh huh.",
+            "uhhuh",
+            "mhm",
+            "mmhmm",
+            "mm hmm",
+        )
+
+        ignore_from_env = os.getenv("LIVEKIT_INTERRUPTION_IGNORE")
+        ignore_words = (
+            [w.strip() for w in ignore_from_env.split(",") if w.strip()] if ignore_from_env else []
+        )
+
+        if is_given(interruption_ignore_list):
+            ignore_words = list(interruption_ignore_list) if interruption_ignore_list else []
+        elif not ignore_words:
+            ignore_words = list(default_interruptions)
+
+        def _normalize_ignore(words: Sequence[str]) -> tuple[str, ...]:
+            normalized: list[str] = []
+            for word in words:
+                tokens = [
+                    tok[0].lower()
+                    for tok in split_words(word, split_character=True)
+                    if tok[0] and any(ch.isalnum() for ch in tok[0])
+                ]
+                if not tokens:
+                    continue
+                normalized.append(" ".join(tokens))
+            # keep ordering while removing duplicates
+            seen: set[str] = set()
+            uniq = []
+            for w in normalized:
+                if w in seen:
+                    continue
+                seen.add(w)
+                uniq.append(w)
+            return tuple(uniq)
+
         if is_given(agent_false_interruption_timeout):
             logger.warning(
                 "`agent_false_interruption_timeout` is deprecated, use `false_interruption_timeout` instead"  # noqa: E501
@@ -271,6 +328,7 @@ class AgentSession(rtc.EventEmitter[EventTypes], Generic[Userdata_T]):
             discard_audio_if_uninterruptible=discard_audio_if_uninterruptible,
             min_interruption_duration=min_interruption_duration,
             min_interruption_words=min_interruption_words,
+            interruption_ignore_list=_normalize_ignore(ignore_words),
             min_endpointing_delay=min_endpointing_delay,
             max_endpointing_delay=max_endpointing_delay,
             max_tool_steps=max_tool_steps,

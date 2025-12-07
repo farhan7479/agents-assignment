@@ -50,6 +50,7 @@ class SessionReport:
                 "discard_audio_if_uninterruptible": self.options.discard_audio_if_uninterruptible,
                 "min_interruption_duration": self.options.min_interruption_duration,
                 "min_interruption_words": self.options.min_interruption_words,
+                "interruption_ignore_list": list(self.options.interruption_ignore_list),
                 "min_endpointing_delay": self.options.min_endpointing_delay,
                 "max_endpointing_delay": self.options.max_endpointing_delay,
                 "max_tool_steps": self.options.max_tool_steps,
