@@ -1,0 +1,18 @@
+# Core LiveKit Agents Framework
+-e ./livekit-agents
+
+# Required Plugins
+-e ./livekit-plugins/livekit-plugins-deepgram
+-e ./livekit-plugins/livekit-plugins-openai
+-e ./livekit-plugins/livekit-plugins-cartesia
+-e ./livekit-plugins/livekit-plugins-silero
+
+# Alternative TTS (choose one or both)
+# -e ./livekit-plugins/livekit-plugins-elevenlabs
+
+# Testing dependencies
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+
+# Environment management
+python-dotenv>=1.0.0

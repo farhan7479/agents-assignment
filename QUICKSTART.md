@@ -17,11 +17,7 @@
 cd agents-assignment
 python3 -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -e ./livekit-agents
-pip install -e ./livekit-plugins/livekit-plugins-deepgram
-pip install -e ./livekit-plugins/livekit-plugins-openai
-pip install -e ./livekit-plugins/livekit-plugins-cartesia
-pip install -e ./livekit-plugins/livekit-plugins-silero
+pip install -r requirements.txt
 ```
 
 ### 2. Configure Environment Variables
