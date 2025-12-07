@@ -143,6 +143,9 @@ class AudioRecognition:
         self._user_turn_span: trace.Span | None = None
         self._closing = asyncio.Event()
 
+        # Set when a soft backchannel triggered clear_user_turn() via hooks
+        self._cleared_by_soft_interrupt: bool = False
+
     def update_options(
         self,
         *,
@@ -234,6 +237,9 @@ class AudioRecognition:
             self._vad_ch = None
 
     def clear_user_turn(self) -> None:
+        # Mark that a soft backchannel cleared this turn so upstream can skip buffering
+        self._cleared_by_soft_interrupt = True
+
         self._audio_transcript = ""
         self._audio_interim_transcript = ""
         self._audio_preflight_transcript = ""
@@ -356,10 +362,25 @@ class AudioRecognition:
             if not transcript:
                 return
 
+            # Gate 1: Check for soft interruption BEFORE buffering
+            # Store current transcript length to detect if clear_user_turn() was called
+            transcript_before = self._audio_transcript
+            
             self._hooks.on_final_transcript(
                 ev,
                 speaking=self._speaking if self._vad else None,
             )
+
+            # If the hook cleared the transcript buffer, it was a soft interruption
+            # Return early to prevent adding this transcript to the buffer
+            if self._cleared_by_soft_interrupt:
+                self._cleared_by_soft_interrupt = False
+                logger.debug(
+                    "transcript cleared by soft interruption handler, skipping buffer add",
+                    extra={"transcript": transcript}
+                )
+                return
+                
             extra: dict[str, Any] = {"user_transcript": transcript, "language": self._last_language}
             if self._last_speaking_time:
                 extra["transcript_delay"] = time.time() - self._last_speaking_time
@@ -403,6 +424,11 @@ class AudioRecognition:
 
         elif ev.type == stt.SpeechEventType.PREFLIGHT_TRANSCRIPT:
             self._hooks.on_interim_transcript(ev, speaking=self._speaking if self._vad else None)
+            # If a soft backchannel cleared the turn, skip preflight buffering too
+            if self._cleared_by_soft_interrupt:
+                self._cleared_by_soft_interrupt = False
+                logger.debug("preflight cleared by soft interruption handler, skipping")
+                return
             transcript = ev.alternatives[0].text
             language = ev.alternatives[0].language
             confidence = ev.alternatives[0].confidence
@@ -442,6 +468,10 @@ class AudioRecognition:
 
         elif ev.type == stt.SpeechEventType.INTERIM_TRANSCRIPT:
             self._hooks.on_interim_transcript(ev, speaking=self._speaking if self._vad else None)
+            if self._cleared_by_soft_interrupt:
+                self._cleared_by_soft_interrupt = False
+                logger.debug("interim cleared by soft interruption handler, skipping")
+                return
             self._audio_interim_transcript = ev.alternatives[0].text
 
         elif ev.type == stt.SpeechEventType.END_OF_SPEECH and self._turn_detection_mode == "stt":
